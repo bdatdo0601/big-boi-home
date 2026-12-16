@@ -26,7 +26,7 @@ import (
 )
 
 // Version is stamped at build time via -ldflags.
-var Version = "0.2.1"
+var Version = "0.2.2"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -223,8 +223,8 @@ func buildMux(
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(statusFn(r.Context()))
 	})
-	mux.Handle("/mcp", mcpSrv.HTTPHandler())
-	mux.Handle("/events/stream", broker)
+	mux.Handle("/mcp", requireLoopbackHandler(mcpSrv.HTTPHandler()))
+	mux.Handle("/events/stream", requireLoopbackHandler(broker))
 	mux.HandleFunc("POST /internal/config-reload", requireLoopback(func(w http.ResponseWriter, r *http.Request) {
 		cfg, rErr := cfgStore.Reload(r.Context())
 		if rErr != nil {
@@ -252,8 +252,13 @@ func buildMux(
 }
 
 func requireLoopback(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" {
+	return requireLoopbackHandler(next).ServeHTTP
+}
+
+func requireLoopbackHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
+			strings.TrimSpace(r.Header.Get("X-Fleet-Client-IP")) != "" {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -266,8 +271,8 @@ func requireLoopback(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		next(w, r)
-	}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func runDoctor(args []string) error {

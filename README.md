@@ -1,6 +1,6 @@
 # big-boi-home
 
-Host-agnostic Fleet plugin that bundles **Home Assistant Core** inside a plugin-managed `uv` virtualenv (`~/.local/share/big-boi-home`), reverse-proxies the full Home Assistant UI onto `https://home.<your-mesh-domain>` (mesh-only behind Fleet SSO), exposes a thin generic MCP server (`POST /mcp`), and streams filtered `home.*` events (`GET /events/stream`).
+Host-agnostic Fleet plugin that bundles **Home Assistant Core** inside a plugin-managed `uv` virtualenv (`~/.local/share/big-boi-home`), reverse-proxies the full Home Assistant UI onto `https://home.<your-mesh-domain>` (mesh-only with Home Assistant native login for browsers and mobile Companion Apps), exposes a loopback-only generic MCP server (`POST /mcp`), and streams filtered `home.*` events (`GET /events/stream`).
 
 Fleet stays completely free of vendor-specific device logic; Nest, Ring, Philips Hue, Matter, and Zigbee integrations live inside Home Assistant.
 
@@ -33,7 +33,7 @@ Or install from the published GitHub Release:
 
 ### 2. Complete Browser Onboarding & Add Integrations
 
-1. Open `https://home.<your-mesh-domain>` (via Fleet SSO) or `http://<host-lan-ip>:8123` on your LAN.
+1. Open `https://home.<your-mesh-domain>` (mesh-only, works in web browsers and the Home Assistant Android/iOS Companion App) or `http://<host-lan-ip>:8123` on your LAN.
 2. Create your owner admin account and enable MFA.
 3. Add integrations under **Settings -> Devices & services**:
    - **Google Nest:** Register in the Google Device Access Console (US$5 fee), enable Smart Device Management API, publish OAuth consent screen to **Production**, and add **Google Nest**.
@@ -56,8 +56,8 @@ Or install from the published GitHub Release:
 - `/_fleet` — Onboarding checklist and live runtime/token/WebSocket status
 - `/_fleet/ring-auth/` — Mesh-proxied Ring 2FA authenticator UI (when `runtime.ringMqtt.enabled` is true)
 - `/healthz` — JSON health check
-- `/mcp` — Streamable HTTP MCP server (`ha_health`, `ha_list_states`, `ha_get_state`, `ha_list_areas`, `ha_list_services`, `ha_get_history`, `ha_call_service`, `ha_call_privileged_service`)
-- `/events/stream` — SSE stream (`fleet.event.v1`) emitting `home.*` events
+- `/mcp` — Loopback-only Streamable HTTP MCP server (`ha_health`, `ha_list_states`, `ha_get_state`, `ha_list_areas`, `ha_list_services`, `ha_get_history`, `ha_call_service`, `ha_call_privileged_service`)
+- `/events/stream` — Loopback-only SSE stream (`fleet.event.v1`) emitting `home.*` events
 - `/internal/config-reload` — Loopback-only hot-reload trigger for Fleet plugin config
 
 ## Controlling Events & Guardrails

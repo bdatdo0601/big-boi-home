@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -24,6 +25,11 @@ func NewHAProxy(targetURL string, statusFn func(context.Context) StatusSnapshot)
 			// Preserve the incoming Host header so HA links and WebSocket Origin checks work on the mesh domain.
 			pr.Out.Host = pr.In.Host
 			pr.SetXForwarded()
+			if clientIP := strings.TrimSpace(pr.In.Header.Get("X-Fleet-Client-IP")); clientIP != "" {
+				if addr, parseErr := netip.ParseAddr(clientIP); parseErr == nil {
+					pr.Out.Header.Set("X-Forwarded-For", addr.String())
+				}
+			}
 			if proto := strings.TrimSpace(pr.In.Header.Get("X-Forwarded-Proto")); proto != "" {
 				pr.Out.Header.Set("X-Forwarded-Proto", proto)
 			}

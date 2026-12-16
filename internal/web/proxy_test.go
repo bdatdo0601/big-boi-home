@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,14 +39,32 @@ func TestHAProxyHTTPWebSocketAndFrameStripping(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodGet, front.URL+"/lovelace", nil)
 	req.Host = "home.mesh.example"
+	req.Header.Set("X-Fleet-Client-IP", "10.213.0.42")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("proxied GET failed: %v", err)
 	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 
 	if resp.Header.Get("X-Frame-Options") != "" {
 		t.Fatalf("expected X-Frame-Options stripped, got %q", resp.Header.Get("X-Frame-Options"))
+	}
+	if !strings.Contains(string(bodyBytes), "xf=10.213.0.42;host=home.mesh.example") {
+		t.Fatalf("expected X-Fleet-Client-IP forwarded as X-Forwarded-For, got %q", string(bodyBytes))
+	}
+
+	// Falls back to pr.SetXForwarded() when X-Fleet-Client-IP is absent or invalid.
+	fbReq, _ := http.NewRequest(http.MethodGet, front.URL+"/lovelace", nil)
+	fbReq.Host = "home.mesh.example"
+	fbResp, err := http.DefaultClient.Do(fbReq)
+	if err != nil {
+		t.Fatalf("proxied fallback GET failed: %v", err)
+	}
+	fbBody, _ := io.ReadAll(fbResp.Body)
+	_ = fbResp.Body.Close()
+	if !strings.Contains(string(fbBody), "xf=127.0.0.1;host=home.mesh.example") {
+		t.Fatalf("expected loopback fallback X-Forwarded-For, got %q", string(fbBody))
 	}
 
 	wsURL := "ws" + strings.TrimPrefix(front.URL, "http") + "/api/websocket"

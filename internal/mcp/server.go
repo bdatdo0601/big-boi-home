@@ -49,7 +49,7 @@ func (s *Server) HTTPHandler() http.Handler {
 		if r.Method == http.MethodGet {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"name":      "big-boi-home",
-				"version":   "0.2.1",
+				"version":   "0.2.2",
 				"transport": "streamable-http",
 			})
 			return
@@ -91,7 +91,7 @@ func (s *Server) HTTPHandler() http.Handler {
 					},
 					"serverInfo": map[string]any{
 						"name":    "big-boi-home",
-						"version": "0.2.1",
+						"version": "0.2.2",
 					},
 				},
 			})

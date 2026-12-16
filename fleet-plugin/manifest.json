@@ -1,6 +1,6 @@
 {
   "name": "big-boi-home",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Bundled Home Assistant Core runtime (uv venv), mesh-proxied HA UI, thin MCP server, and filtered home.* SSE events",
   "source": "github:bdatdo0601/big-boi-home",
   "auto_update": true,
@@ -39,14 +39,7 @@
     "exposure": "mesh_only",
     "allow_parent_domain_framing": true,
     "auth": {
-      "mode": "sso",
-      "cookie_scope": "parent",
-      "machine_paths": [
-        "/healthz",
-        "/mcp",
-        "/events/stream",
-        "/internal/config-reload"
-      ]
+      "mode": "none"
     }
   },
   "mcp": {

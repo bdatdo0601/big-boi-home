@@ -41,14 +41,36 @@ func TestMuxHealthzAndLoopbackConfigReload(t *testing.T) {
 		t.Fatalf("unexpected /healthz response: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 2. Non-loopback or forwarded /internal/config-reload is forbidden.
-	fwdReq := httptest.NewRequest(http.MethodPost, "/internal/config-reload", nil)
-	fwdReq.RemoteAddr = "127.0.0.1:12345"
-	fwdReq.Header.Set("X-Forwarded-For", "10.0.0.2")
-	fwdRec := httptest.NewRecorder()
-	mux.ServeHTTP(fwdRec, fwdReq)
-	if fwdRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for forwarded reload, got %d", fwdRec.Code)
+	// 2. Non-loopback or forwarded /internal/config-reload, /mcp, and /events/stream are forbidden.
+	for _, tc := range []struct {
+		method string
+		path   string
+		hdr    string
+		val    string
+	}{
+		{http.MethodPost, "/internal/config-reload", "X-Forwarded-For", "10.0.0.2"},
+		{http.MethodPost, "/internal/config-reload", "X-Fleet-Client-IP", "10.213.0.2"},
+		{http.MethodPost, "/mcp", "X-Fleet-Client-IP", "10.213.0.2"},
+		{http.MethodGet, "/events/stream", "X-Fleet-Client-IP", "10.213.0.2"},
+	} {
+		fwdReq := httptest.NewRequest(tc.method, tc.path, nil)
+		fwdReq.RemoteAddr = "127.0.0.1:12345"
+		fwdReq.Header.Set(tc.hdr, tc.val)
+		fwdRec := httptest.NewRecorder()
+		mux.ServeHTTP(fwdRec, fwdReq)
+		if fwdRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s %s with %s=%s, got %d", tc.method, tc.path, tc.hdr, tc.val, fwdRec.Code)
+		}
+	}
+
+	// 2b. Direct loopback POST /mcp initialize returns 200.
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+	mcpReq.RemoteAddr = "127.0.0.1:12345"
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpRec := httptest.NewRecorder()
+	mux.ServeHTTP(mcpRec, mcpReq)
+	if mcpRec.Code != http.StatusOK || !strings.Contains(mcpRec.Body.String(), `"serverInfo"`) {
+		t.Fatalf("expected 200 initialize on loopback /mcp, got %d %s", mcpRec.Code, mcpRec.Body.String())
 	}
 
 	// 3. Loopback reload succeeds and notifies callback.
