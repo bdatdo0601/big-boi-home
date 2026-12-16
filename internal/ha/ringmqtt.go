@@ -3,6 +3,7 @@ package ha
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -43,13 +46,109 @@ func ResolveMosquittoBin() (string, error) {
 	})
 }
 
-// ResolveNodeBin locates the node binary.
+// ResolveNodeBin locates a Node.js binary, preferring LTS majors supported by ring-client-api (22, 24, 20).
 func ResolveNodeBin() (string, error) {
-	return resolveBinary("NODE_BIN", "node", []string{
+	if explicit := strings.TrimSpace(os.Getenv("NODE_BIN")); explicit != "" {
+		if st, err := os.Stat(explicit); err == nil && !st.IsDir() {
+			return explicit, nil
+		}
+		return "", fmt.Errorf("NODE_BIN %q does not exist", explicit)
+	}
+
+	candidates := collectNodeCandidates()
+	var fallback string
+	for _, majorTarget := range []int{22, 24, 20} {
+		for _, c := range candidates {
+			major, ok := probeNodeMajorVersion(c)
+			if !ok {
+				continue
+			}
+			if fallback == "" {
+				fallback = c
+			}
+			if major == majorTarget {
+				return c, nil
+			}
+		}
+	}
+	if fallback != "" {
+		return fallback, nil
+	}
+	return "", errors.New("node binary not found in PATH, nvm, or standard locations")
+}
+
+func collectNodeCandidates() []string {
+	var candidates []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || slices.Contains(candidates, p) {
+			return
+		}
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			candidates = append(candidates, p)
+		}
+	}
+
+	if p, err := exec.LookPath("node"); err == nil {
+		add(p)
+	}
+	for _, p := range []string{
+		"/opt/homebrew/opt/node@22/bin/node",
+		"/opt/homebrew/opt/node@24/bin/node",
+		"/opt/homebrew/opt/node@20/bin/node",
+		"/usr/local/opt/node@22/bin/node",
+		"/usr/local/opt/node@24/bin/node",
+		"/usr/local/opt/node@20/bin/node",
+	} {
+		add(p)
+	}
+
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		for _, nvmRoot := range []string{
+			filepath.Join(home, ".config", "nvm", "versions", "node"),
+			filepath.Join(home, ".nvm", "versions", "node"),
+		} {
+			matches, _ := filepath.Glob(filepath.Join(nvmRoot, "v*", "bin", "node"))
+			slices.Sort(matches)
+			slices.Reverse(matches)
+			for _, m := range matches {
+				add(m)
+			}
+		}
+	}
+
+	for _, p := range []string{
 		"/opt/homebrew/bin/node",
 		"/usr/local/bin/node",
 		"/usr/bin/node",
-	})
+	} {
+		add(p)
+	}
+	return candidates
+}
+
+func probeNodeMajorVersion(binPath string) (int, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, binPath, "-v").Output()
+	if err != nil {
+		return 0, false
+	}
+	return parseNodeMajorVersion(string(out))
+}
+
+func parseNodeMajorVersion(raw string) (int, bool) {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	majorStr, _, _ := strings.Cut(trimmed, ".")
+	if majorStr == "" {
+		return 0, false
+	}
+	major, err := strconv.Atoi(majorStr)
+	if err != nil || major <= 0 {
+		return 0, false
+	}
+	return major, true
 }
 
 // ResolveNPMBin locates the npm binary.
@@ -570,5 +669,30 @@ func hasRingRefreshToken(dataDir string) bool {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return false
 	}
-	return strings.TrimSpace(st.RingToken) != ""
+	tok := strings.TrimSpace(st.RingToken)
+	if tok == "" {
+		return false
+	}
+	if decoded, err := decodeBase64Any(tok); err == nil {
+		var authObj map[string]any
+		if json.Unmarshal(decoded, &authObj) == nil {
+			rt, _ := authObj["rt"].(string)
+			return strings.TrimSpace(rt) != ""
+		}
+	}
+	return true
+}
+
+func decodeBase64Any(raw string) ([]byte, error) {
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		if b, err := enc.DecodeString(raw); err == nil {
+			return b, nil
+		}
+	}
+	return nil, errors.New("invalid base64")
 }

@@ -1,6 +1,6 @@
 {
   "name": "big-boi-home",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Bundled Home Assistant Core runtime (uv venv), mesh-proxied HA UI, thin MCP server, and filtered home.* SSE events",
   "source": "github:bdatdo0601/big-boi-home",
   "auto_update": true,

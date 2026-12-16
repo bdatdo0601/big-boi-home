@@ -2,6 +2,7 @@ package ha
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -361,5 +362,36 @@ func TestEnsureMosquittoAndRingMQTTConfigs(t *testing.T) {
 	}
 	if parsed["mqtt_url"] != "mqtt://127.0.0.1:1883" || parsed["enable_cameras"] != false || parsed["disarm_code"] != "4321" {
 		t.Fatalf("unexpected ring-mqtt config.json: %+v", parsed)
+	}
+}
+
+func TestParseNodeMajorVersionAndRingTokenValidation(t *testing.T) {
+	if maj, ok := parseNodeMajorVersion("v22.13.1\n"); !ok || maj != 22 {
+		t.Fatalf("expected major 22, got %d ok=%v", maj, ok)
+	}
+	if maj, ok := parseNodeMajorVersion("v26.13.1"); !ok || maj != 26 {
+		t.Fatalf("expected major 26, got %d ok=%v", maj, ok)
+	}
+	if _, ok := parseNodeMajorVersion("not-a-version"); ok {
+		t.Fatalf("expected invalid version to fail")
+	}
+
+	dir := t.TempDir()
+	ringDir := RingMQTTDir(dir)
+	_ = os.MkdirAll(ringDir, 0o700)
+	statePath := filepath.Join(ringDir, "ring-state.json")
+
+	// Broken token containing only hid without rt must return false.
+	brokenTok := base64.StdEncoding.EncodeToString([]byte(`{"hid":"abc-123"}`))
+	_ = os.WriteFile(statePath, []byte(`{"ring_token":"`+brokenTok+`"}`), 0o600)
+	if hasRingRefreshToken(dir) {
+		t.Fatalf("expected token missing rt field to return false")
+	}
+
+	// Valid token containing non-empty rt must return true.
+	validTok := base64.StdEncoding.EncodeToString([]byte(`{"rt":"real-refresh-token","hid":"abc-123"}`))
+	_ = os.WriteFile(statePath, []byte(`{"ring_token":"`+validTok+`"}`), 0o600)
+	if !hasRingRefreshToken(dir) {
+		t.Fatalf("expected valid token with rt field to return true")
 	}
 }
