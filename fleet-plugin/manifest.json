@@ -1,0 +1,88 @@
+{
+  "name": "big-boi-home",
+  "version": "0.1.0",
+  "description": "Bundled Home Assistant Core runtime (uv venv), mesh-proxied HA UI, thin MCP server, and filtered home.* SSE events",
+  "source": "github:bdatdo0601/big-boi-home",
+  "auto_update": true,
+  "service": {
+    "upstream": "http://127.0.0.1:18435",
+    "health": "/healthz",
+    "command": ["./runtime/big-boi-home", "serve"],
+    "env": {
+      "HOST": "127.0.0.1",
+      "PORT": "18435",
+      "DATA_DIR": "${DATA_DIR}",
+      "HA_URL": "http://127.0.0.1:8123",
+      "HA_MANAGED": "true",
+      "FLEET_API_URL": "http://127.0.0.1:7443"
+    }
+  },
+  "config": {
+    "schema": "schemas/config.schema.json",
+    "reload_url": "http://127.0.0.1:18435/internal/config-reload"
+  },
+  "secrets": {
+    "vault": "FleetAgent",
+    "item": "plugin-big-boi-home",
+    "fields": [
+      {
+        "env": "HA_TOKEN",
+        "field": "ha_token",
+        "required": false,
+        "concealed": true,
+        "description": "Home Assistant Long-Lived Access Token (fleet-ha-plugin)"
+      }
+    ]
+  },
+  "edge": {
+    "subdomain": "home",
+    "exposure": "mesh_only",
+    "allow_parent_domain_framing": true,
+    "auth": {
+      "mode": "sso",
+      "cookie_scope": "parent",
+      "machine_paths": [
+        "/healthz",
+        "/mcp",
+        "/events/stream",
+        "/internal/config-reload"
+      ]
+    }
+  },
+  "mcp": {
+    "url": "http://127.0.0.1:18435/mcp",
+    "transport": "streamable-http",
+    "exposure": "personal_devices",
+    "load_mode": "on_demand",
+    "approval_policy": "none",
+    "require_approval_tools": [
+      "ha_call_privileged_service"
+    ],
+    "tags": ["personal"]
+  },
+  "events": {
+    "emits_prefix": "home.",
+    "stream_sources": [
+      {
+        "name": "home",
+        "url": "http://127.0.0.1:18435/events/stream",
+        "default_channel": "general"
+      }
+    ]
+  },
+  "prerequisites": [
+    {
+      "id": "uv",
+      "kind": "binary",
+      "name": "uv",
+      "description": "Python package and virtualenv manager for bundled Home Assistant Core",
+      "os": ["darwin", "linux"],
+      "optional": false,
+      "brew_formula": "uv",
+      "help": "Install uv via Homebrew (`brew install uv`) or https://docs.astral.sh/uv/."
+    }
+  ],
+  "skills": [
+    "./skills/big-boi-home"
+  ]
+}

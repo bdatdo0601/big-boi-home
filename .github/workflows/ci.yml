@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build multi-arch plugin bundles
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            TAG="ci-${GITHUB_SHA::7}"
+          fi
+          node scripts/package-plugin-release.mjs --all-targets --version "${TAG}"
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              dist-release/big-boi-home-plugin-${TAG}-darwin-arm64.tar.gz \
+              dist-release/big-boi-home-plugin-${TAG}-darwin-amd64.tar.gz \
+              dist-release/big-boi-home-plugin-${TAG}-linux-arm64.tar.gz \
+              dist-release/big-boi-home-plugin-${TAG}-linux-amd64.tar.gz \
+              dist-release/SHA256SUMS \
+              --title "${TAG}" \
+              --generate-notes
+          fi

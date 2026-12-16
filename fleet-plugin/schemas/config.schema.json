@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Big Boi Home Configuration",
+  "description": "Configuration for the big-boi-home Home Assistant plugin, controlling event filtering, write guardrails, and managed HA Core supervision.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "events": {
+      "type": "object",
+      "title": "Home Event Streaming",
+      "description": "Controls which Home Assistant WebSocket state transitions emit Fleet events on /events/stream.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "title": "Enable Event Streaming",
+          "description": "Master toggle for emitting home.* events to Fleet.",
+          "default": true
+        },
+        "doorbellDing": {
+          "type": "boolean",
+          "title": "Doorbell Ding Alerts",
+          "description": "Emit home.doorbell.ding when a doorbell button is pressed.",
+          "default": true
+        },
+        "doorbellMotion": {
+          "type": "boolean",
+          "title": "Doorbell / Camera Motion Alerts",
+          "description": "Emit home.doorbell.motion on camera motion sensors (noisy unless allowEntities/cooldown is tuned).",
+          "default": false
+        },
+        "securityState": {
+          "type": "boolean",
+          "title": "Security State Changes",
+          "description": "Emit home.security.state_changed for lock, alarm_control_panel, and cover entities.",
+          "default": true
+        },
+        "climateAlerts": {
+          "type": "boolean",
+          "title": "Climate Alerts",
+          "description": "Emit home.climate.alert when thermostats go unavailable or outside temperature bounds.",
+          "default": true
+        },
+        "batteryLow": {
+          "type": "boolean",
+          "title": "Low Battery Alerts",
+          "description": "Emit home.battery.low when battery sensors drop below batteryThresholdPct.",
+          "default": true
+        },
+        "integrationHealth": {
+          "type": "boolean",
+          "title": "Integration Health Alerts",
+          "description": "Emit home.integration.disconnected when HA WebSocket remains down over 60s.",
+          "default": true
+        },
+        "motionCooldownSeconds": {
+          "type": "integer",
+          "title": "Motion Cooldown (Seconds)",
+          "description": "Minimum interval between home.doorbell.motion events per entity.",
+          "minimum": 0,
+          "default": 120
+        },
+        "climateMinF": {
+          "type": "number",
+          "title": "Climate Alert Low (°F)",
+          "description": "Lower indoor temperature threshold in Fahrenheit before emitting home.climate.alert.",
+          "default": 55
+        },
+        "climateMaxF": {
+          "type": "number",
+          "title": "Climate Alert High (°F)",
+          "description": "Upper indoor temperature threshold in Fahrenheit before emitting home.climate.alert.",
+          "default": 82
+        },
+        "batteryThresholdPct": {
+          "type": "number",
+          "title": "Low Battery Threshold (%)",
+          "description": "Battery percentage threshold below which home.battery.low fires.",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 20
+        },
+        "allowEntities": {
+          "type": "array",
+          "title": "Allowed Entity Globs",
+          "description": "Optional allowlist of entity_id globs (empty means all entities not in ignoreEntities).",
+          "items": { "type": "string" }
+        },
+        "ignoreEntities": {
+          "type": "array",
+          "title": "Ignored Entity Globs",
+          "description": "Entity_id globs suppressed from emitting Fleet events (takes precedence over allowEntities).",
+          "items": { "type": "string" }
+        },
+        "quietHours": {
+          "type": "object",
+          "title": "Quiet Hours",
+          "description": "Suppress info-severity events (motion, low battery) during scheduled quiet hours.",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Enable Quiet Hours",
+              "default": false
+            },
+            "start": {
+              "type": "string",
+              "title": "Quiet Start (HH:MM)",
+              "default": "22:00"
+            },
+            "end": {
+              "type": "string",
+              "title": "Quiet End (HH:MM)",
+              "default": "07:00"
+            },
+            "timezone": {
+              "type": "string",
+              "title": "IANA Timezone",
+              "description": "Optional IANA timezone (e.g. America/New_York); defaults to host timezone."
+            }
+          }
+        }
+      }
+    },
+    "guardrails": {
+      "type": "object",
+      "title": "MCP Write Guardrails",
+      "description": "Controls whether Fleet Assistant can invoke Home Assistant service calls.",
+      "additionalProperties": false,
+      "properties": {
+        "readOnly": {
+          "type": "boolean",
+          "title": "Read-Only Mode",
+          "description": "Global kill switch blocking all ha_call_service and ha_call_privileged_service calls.",
+          "default": false
+        },
+        "allowedWriteDomains": {
+          "type": "array",
+          "title": "Allowed Routine Write Domains",
+          "description": "HA domains permitted for ha_call_service without extra privileged gating.",
+          "items": { "type": "string" },
+          "default": [
+            "light",
+            "switch",
+            "climate",
+            "fan",
+            "media_player",
+            "scene",
+            "script",
+            "input_boolean",
+            "input_number",
+            "input_select",
+            "input_button"
+          ]
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "title": "Home Assistant Runtime",
+      "description": "Settings for the bundled Home Assistant Core uv virtualenv.",
+      "additionalProperties": false,
+      "properties": {
+        "managedHA": {
+          "type": "boolean",
+          "title": "Supervise Local HA Core",
+          "description": "When true, big-boi-home bootstraps and supervises hass --config inside DATA_DIR.",
+          "default": true
+        },
+        "haPort": {
+          "type": "integer",
+          "title": "Home Assistant Port",
+          "default": 8123
+        },
+        "haHost": {
+          "type": "string",
+          "title": "Home Assistant Bind Host",
+          "default": "0.0.0.0"
+        }
+      }
+    }
+  }
+}
