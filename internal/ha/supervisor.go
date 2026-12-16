@@ -4,6 +4,7 @@ package ha
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,22 +25,24 @@ const (
 	shutdownGracePeriod = 15 * time.Second
 )
 
-const defaultHAConfigYAML = `# Managed defaults for big-boi-home (safe to edit; integrations are stored in .storage/).
+const defaultHAConfigYAML = `# Managed defaults for big-boi-home (safe to edit; HTTP proxy config lives in .storage/http).
 default_config:
-
-# Allow Fleet edge reverse proxy on loopback to forward mesh UI and WebSocket traffic.
-http:
-  use_x_forwarded_for: true
-  trusted_proxies:
-    - 127.0.0.1
-    - ::1
 
 automation: !include automations.yaml
 script: !include scripts.yaml
 scene: !include scenes.yaml
 `
 
-const proxyHTTPBlockYAML = `
+const legacyDefaultHTTPBlock = `
+# Allow Fleet edge reverse proxy on loopback to forward mesh UI and WebSocket traffic.
+http:
+  use_x_forwarded_for: true
+  trusted_proxies:
+    - 127.0.0.1
+    - ::1
+`
+
+const legacyAppendedHTTPBlock = `
 # Added by big-boi-home so Fleet edge reverse proxy can forward mesh UI traffic.
 http:
   use_x_forwarded_for: true
@@ -92,7 +96,7 @@ func ResolveUVBin() (string, error) {
 	return "", errors.New("uv binary not found in PATH, ~/.local/bin/uv, or /opt/homebrew/bin/uv")
 }
 
-// EnsureConfig initializes ha-config/ and ensures configuration.yaml allows loopback reverse-proxy headers.
+// EnsureConfig initializes ha-config/, strips legacy YAML http blocks, and configures .storage/http for loopback reverse-proxy headers.
 func EnsureConfig(configDir string) error {
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return fmt.Errorf("create HA config dir: %w", err)
@@ -110,19 +114,237 @@ func EnsureConfig(configDir string) error {
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return os.WriteFile(cfgPath, []byte(defaultHAConfigYAML), 0o600)
+			if wErr := os.WriteFile(cfgPath, []byte(defaultHAConfigYAML), 0o600); wErr != nil {
+				return fmt.Errorf("create configuration.yaml: %w", wErr)
+			}
+		} else {
+			return fmt.Errorf("read configuration.yaml: %w", err)
 		}
-		return fmt.Errorf("read configuration.yaml: %w", err)
+	} else {
+		text := string(raw)
+		cleaned := strings.ReplaceAll(text, legacyDefaultHTTPBlock, "\n")
+		cleaned = strings.ReplaceAll(cleaned, legacyAppendedHTTPBlock, "\n")
+		cleaned = strings.TrimRight(cleaned, "\n") + "\n"
+		if cleaned != text {
+			if wErr := os.WriteFile(cfgPath, []byte(cleaned), 0o600); wErr != nil {
+				return fmt.Errorf("clean configuration.yaml proxy block: %w", wErr)
+			}
+		}
 	}
 
-	text := string(raw)
-	if !strings.Contains(text, "use_x_forwarded_for") && !strings.Contains(text, "http:") {
-		updated := strings.TrimRight(text, "\n") + "\n" + proxyHTTPBlockYAML
-		if err := os.WriteFile(cfgPath, []byte(updated), 0o600); err != nil {
-			return fmt.Errorf("update configuration.yaml proxy block: %w", err)
+	if err := ensureHTTPStorage(configDir); err != nil {
+		return err
+	}
+	if runtime.GOOS == "darwin" && strings.ToLower(strings.TrimSpace(os.Getenv("HA_ENABLE_DARWIN_BLUETOOTH"))) != "true" {
+		if err := ensureDarwinBluetoothDisabled(configDir); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func ensureHTTPStorage(configDir string) error {
+	storageDir := filepath.Join(configDir, ".storage")
+	if err := os.MkdirAll(storageDir, 0o700); err != nil {
+		return fmt.Errorf("create HA .storage dir: %w", err)
+	}
+	httpPath := filepath.Join(storageDir, "http")
+
+	root := map[string]any{}
+	if raw, err := os.ReadFile(httpPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		if uErr := json.Unmarshal(raw, &root); uErr != nil {
+			return fmt.Errorf("parse %s: %w", httpPath, uErr)
+		}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read %s: %w", httpPath, err)
+	}
+
+	root["version"] = 3
+	root["minor_version"] = 2
+	root["key"] = "http"
+
+	data, _ := root["data"].(map[string]any)
+	if data == nil {
+		data = map[string]any{}
+	}
+	stable, _ := data["stable"].(map[string]any)
+	if stable == nil {
+		stable = map[string]any{}
+	}
+
+	defaults := map[string]any{
+		"server_port":                 8123,
+		"ssl_peer_certificate_remote": false,
+		"cors_allowed_origins":        []string{"https://cast.home-assistant.io"},
+		"login_attempts_threshold":    -1,
+		"ip_ban_enabled":              true,
+		"ssl_profile":                 "intermediate_v6",
+		"use_x_frame_options":         true,
+		"created_at":                  time.Now().UTC().Format(time.RFC3339),
+		"error":                       nil,
+		"error_message":               nil,
+	}
+	for k, v := range defaults {
+		if _, exists := stable[k]; !exists {
+			stable[k] = v
+		}
+	}
+
+	stable["use_x_forwarded_for"] = true
+	stable["trusted_proxies"] = mergeTrustedProxies(stable["trusted_proxies"], "127.0.0.1/32", "::1/128")
+
+	data["stable"] = stable
+	data["pending"] = nil
+	data["yaml_migration_done"] = true
+	root["data"] = data
+
+	return writeJSONAtomic(httpPath, root)
+}
+
+const darwinDefaultBluetoothAddress = "00:00:00:00:00:00"
+
+// ensureDarwinBluetoothDisabled disables macOS Core Bluetooth discovery in core.config_entries
+// so headless LaunchAgent processes without Bluetooth TCC permission do not stall Stage 1 bootstrap.
+func ensureDarwinBluetoothDisabled(configDir string) error {
+	storageDir := filepath.Join(configDir, ".storage")
+	if err := os.MkdirAll(storageDir, 0o700); err != nil {
+		return fmt.Errorf("create HA .storage dir: %w", err)
+	}
+	entriesPath := filepath.Join(storageDir, "core.config_entries")
+
+	root := map[string]any{}
+	if raw, err := os.ReadFile(entriesPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		if uErr := json.Unmarshal(raw, &root); uErr != nil {
+			return fmt.Errorf("parse %s: %w", entriesPath, uErr)
+		}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read %s: %w", entriesPath, err)
+	}
+
+	if _, ok := root["version"]; !ok {
+		root["version"] = 1
+	}
+	if _, ok := root["minor_version"]; !ok {
+		root["minor_version"] = 5
+	}
+	root["key"] = "core.config_entries"
+
+	data, _ := root["data"].(map[string]any)
+	if data == nil {
+		data = map[string]any{}
+	}
+	rawEntries, _ := data["entries"].([]any)
+	entries := make([]any, 0, len(rawEntries)+1)
+	found := false
+	changed := false
+
+	for _, item := range rawEntries {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			entries = append(entries, item)
+			continue
+		}
+		if entry["domain"] == "bluetooth" && entry["unique_id"] == darwinDefaultBluetoothAddress {
+			found = true
+			if entry["disabled_by"] == nil {
+				entry["disabled_by"] = "user"
+				entry["modified_at"] = time.Now().UTC().Format(time.RFC3339)
+				changed = true
+			}
+		}
+		entries = append(entries, entry)
+	}
+
+	if !found {
+		now := time.Now().UTC().Format(time.RFC3339)
+		entries = append(entries, map[string]any{
+			"created_at":               now,
+			"data":                     map[string]any{},
+			"disabled_by":              "user",
+			"discovery_keys":           map[string]any{},
+			"domain":                   "bluetooth",
+			"entry_id":                 "01BIGBOIHOMEDARWINBT000001",
+			"minor_version":            1,
+			"modified_at":              now,
+			"options":                  map[string]any{},
+			"pref_disable_new_entities": false,
+			"pref_disable_polling":     false,
+			"source":                   "integration_discovery",
+			"subentries":               []any{},
+			"title":                    "macOS Core Bluetooth (disabled for headless LaunchAgent)",
+			"unique_id":                darwinDefaultBluetoothAddress,
+			"version":                  1,
+		})
+		changed = true
+	}
+
+	if !changed {
+		return nil
+	}
+
+	data["entries"] = entries
+	root["data"] = data
+	return writeJSONAtomic(entriesPath, root)
+}
+
+func writeJSONAtomic(targetPath string, payload any) error {
+	encoded, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal %s: %w", targetPath, err)
+	}
+	encoded = append(encoded, '\n')
+
+	dir := filepath.Dir(targetPath)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temp storage file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("write temp storage file: %w", err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("chmod temp storage file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("close temp storage file: %w", err)
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("replace %s: %w", targetPath, err)
+	}
+	return nil
+}
+
+func mergeTrustedProxies(existing any, required ...string) []string {
+	var out []string
+	switch v := existing.(type) {
+	case []string:
+		for _, item := range v {
+			if trimmed := strings.TrimSpace(item); trimmed != "" && !slices.Contains(out, trimmed) {
+				out = append(out, trimmed)
+			}
+		}
+	case []any:
+		for _, raw := range v {
+			if s, ok := raw.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" && !slices.Contains(out, trimmed) {
+					out = append(out, trimmed)
+				}
+			}
+		}
+	}
+	for _, req := range required {
+		if !slices.Contains(out, req) {
+			out = append(out, req)
+		}
+	}
+	return out
 }
 
 // Bootstrap installs Home Assistant Core into ${DATA_DIR}/runtimes/homeassistant via uv and initializes ha-config/.

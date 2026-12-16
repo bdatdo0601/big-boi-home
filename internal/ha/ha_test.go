@@ -27,29 +27,143 @@ func TestEnsureConfigIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read configuration.yaml: %v", err)
 	}
-	if !strings.Contains(string(raw), "use_x_forwarded_for: true") || !strings.Contains(string(raw), "127.0.0.1") {
-		t.Fatalf("missing proxy block in configuration.yaml:\n%s", string(raw))
+	if strings.Contains(string(raw), "http:") || !strings.Contains(string(raw), "default_config:") {
+		t.Fatalf("expected clean configuration.yaml without deprecated http block:\n%s", string(raw))
 	}
 
-	// Second call must not duplicate the http block.
+	httpPath := filepath.Join(dir, ".storage", "http")
+	httpRaw, err := os.ReadFile(httpPath)
+	if err != nil {
+		t.Fatalf("read .storage/http: %v", err)
+	}
+	var parsed struct {
+		Version int `json:"version"`
+		Data    struct {
+			Stable struct {
+				UseXForwardedFor bool     `json:"use_x_forwarded_for"`
+				TrustedProxies   []string `json:"trusted_proxies"`
+			} `json:"stable"`
+			Pending           any  `json:"pending"`
+			YAMLMigrationDone bool `json:"yaml_migration_done"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(httpRaw, &parsed); err != nil {
+		t.Fatalf("parse .storage/http: %v", err)
+	}
+	if parsed.Version != 3 || !parsed.Data.Stable.UseXForwardedFor || parsed.Data.Pending != nil || !parsed.Data.YAMLMigrationDone {
+		t.Fatalf("unexpected .storage/http state: %+v", parsed)
+	}
+	if len(parsed.Data.Stable.TrustedProxies) != 2 || parsed.Data.Stable.TrustedProxies[0] != "127.0.0.1/32" || parsed.Data.Stable.TrustedProxies[1] != "::1/128" {
+		t.Fatalf("unexpected trusted_proxies: %+v", parsed.Data.Stable.TrustedProxies)
+	}
+
+	// Second call is idempotent.
 	if err := EnsureConfig(dir); err != nil {
 		t.Fatalf("second EnsureConfig failed: %v", err)
 	}
-	raw2, _ := os.ReadFile(cfgPath)
-	if strings.Count(string(raw2), "use_x_forwarded_for") != 1 {
-		t.Fatalf("expected exactly 1 proxy block, got:\n%s", string(raw2))
+
+	// Existing reverted .storage/http + legacy configuration.yaml block are repaired while preserving custom settings.
+	legacyDir := filepath.Join(t.TempDir(), "legacy")
+	_ = os.MkdirAll(filepath.Join(legacyDir, ".storage"), 0o700)
+	_ = os.WriteFile(filepath.Join(legacyDir, "configuration.yaml"), []byte("default_config:\n"+legacyDefaultHTTPBlock+"\nautomation: !include automations.yaml\n"), 0o600)
+	revertedJSON := `{
+		"version": 3,
+		"minor_version": 2,
+		"key": "http",
+		"data": {
+			"stable": {
+				"server_port": 8123,
+				"ip_ban_enabled": false,
+				"trusted_proxies": ["10.0.0.0/8"]
+			},
+			"pending": {
+				"use_x_forwarded_for": true,
+				"error": "not_promoted"
+			},
+			"yaml_migration_done": true
+		}
+	}`
+	_ = os.WriteFile(filepath.Join(legacyDir, ".storage", "http"), []byte(revertedJSON), 0o600)
+	if err := EnsureConfig(legacyDir); err != nil {
+		t.Fatalf("EnsureConfig repair failed: %v", err)
 	}
 
-	// Existing configuration.yaml without http: gets proxy block appended cleanly.
-	customDir := filepath.Join(t.TempDir(), "custom")
-	_ = os.MkdirAll(customDir, 0o700)
-	_ = os.WriteFile(filepath.Join(customDir, "configuration.yaml"), []byte("default_config:\n"), 0o600)
-	if err := EnsureConfig(customDir); err != nil {
-		t.Fatalf("EnsureConfig on existing file failed: %v", err)
+	cleanedYAML, _ := os.ReadFile(filepath.Join(legacyDir, "configuration.yaml"))
+	if strings.Contains(string(cleanedYAML), "use_x_forwarded_for") || !strings.Contains(string(cleanedYAML), "automation: !include automations.yaml") {
+		t.Fatalf("expected legacy http block stripped and automation preserved:\n%s", string(cleanedYAML))
 	}
-	rawCustom, _ := os.ReadFile(filepath.Join(customDir, "configuration.yaml"))
-	if !strings.Contains(string(rawCustom), "default_config:") || !strings.Contains(string(rawCustom), "use_x_forwarded_for: true") {
-		t.Fatalf("expected preserved default_config + appended proxy block, got:\n%s", string(rawCustom))
+
+	repairedRaw, _ := os.ReadFile(filepath.Join(legacyDir, ".storage", "http"))
+	var repaired struct {
+		Data struct {
+			Stable struct {
+				IPBanEnabled     bool     `json:"ip_ban_enabled"`
+				UseXForwardedFor bool     `json:"use_x_forwarded_for"`
+				TrustedProxies   []string `json:"trusted_proxies"`
+			} `json:"stable"`
+			Pending any `json:"pending"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(repairedRaw, &repaired); err != nil {
+		t.Fatalf("parse repaired .storage/http: %v", err)
+	}
+	if repaired.Data.Pending != nil || repaired.Data.Stable.IPBanEnabled || !repaired.Data.Stable.UseXForwardedFor {
+		t.Fatalf("expected repaired stable config preserving ip_ban_enabled=false and clearing pending: %+v", repaired)
+	}
+	if len(repaired.Data.Stable.TrustedProxies) != 3 {
+		t.Fatalf("expected custom proxy preserved + loopback proxies added, got %+v", repaired.Data.Stable.TrustedProxies)
+	}
+}
+
+func TestEnsureDarwinBluetoothDisabled(t *testing.T) {
+	// 1. Fresh config_entries creates disabled bluetooth entry.
+	freshDir := filepath.Join(t.TempDir(), "fresh")
+	if err := ensureDarwinBluetoothDisabled(freshDir); err != nil {
+		t.Fatalf("ensureDarwinBluetoothDisabled fresh failed: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(freshDir, ".storage", "core.config_entries"))
+	if err != nil {
+		t.Fatalf("read core.config_entries: %v", err)
+	}
+	var parsed struct {
+		Data struct {
+			Entries []map[string]any `json:"entries"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal core.config_entries: %v", err)
+	}
+	if len(parsed.Data.Entries) != 1 || parsed.Data.Entries[0]["domain"] != "bluetooth" || parsed.Data.Entries[0]["disabled_by"] != "user" {
+		t.Fatalf("unexpected fresh bluetooth entry: %+v", parsed.Data.Entries)
+	}
+
+	// 2. Existing enabled bluetooth entry gets disabled while preserving other entries.
+	existDir := filepath.Join(t.TempDir(), "existing")
+	_ = os.MkdirAll(filepath.Join(existDir, ".storage"), 0o700)
+	existingJSON := `{
+		"version": 1,
+		"minor_version": 5,
+		"key": "core.config_entries",
+		"data": {
+			"entries": [
+				{"domain": "sun", "entry_id": "sun1", "unique_id": null, "disabled_by": null},
+				{"domain": "bluetooth", "entry_id": "bt1", "unique_id": "00:00:00:00:00:00", "disabled_by": null}
+			]
+		}
+	}`
+	_ = os.WriteFile(filepath.Join(existDir, ".storage", "core.config_entries"), []byte(existingJSON), 0o600)
+	if err := ensureDarwinBluetoothDisabled(existDir); err != nil {
+		t.Fatalf("ensureDarwinBluetoothDisabled existing failed: %v", err)
+	}
+	raw2, _ := os.ReadFile(filepath.Join(existDir, ".storage", "core.config_entries"))
+	var parsed2 struct {
+		Data struct {
+			Entries []map[string]any `json:"entries"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(raw2, &parsed2)
+	if len(parsed2.Data.Entries) != 2 || parsed2.Data.Entries[0]["disabled_by"] != nil || parsed2.Data.Entries[1]["disabled_by"] != "user" {
+		t.Fatalf("unexpected repaired entries: %+v", parsed2.Data.Entries)
 	}
 }
 
