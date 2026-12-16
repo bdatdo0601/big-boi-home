@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bdatdo0601/big-boi-home/internal/config"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -328,4 +329,37 @@ func TestWSClientEventsAndAreaRPC(t *testing.T) {
 	}
 	// Keep json import validated cleanly.
 	_ = json.Valid
+}
+
+func TestEnsureMosquittoAndRingMQTTConfigs(t *testing.T) {
+	dir := t.TempDir()
+	confPath, err := EnsureMosquittoConfig(dir)
+	if err != nil {
+		t.Fatalf("EnsureMosquittoConfig failed: %v", err)
+	}
+	rawConf, err := os.ReadFile(confPath)
+	if err != nil {
+		t.Fatalf("read mosquitto.conf: %v", err)
+	}
+	if !strings.Contains(string(rawConf), "listener 1883 127.0.0.1") {
+		t.Fatalf("expected loopback-only mosquitto listener, got:\n%s", string(rawConf))
+	}
+
+	ringConfPath, err := EnsureRingMQTTConfig(dir, config.RingMQTTConfig{
+		Enabled:       true,
+		MQTTURL:       "mqtt://127.0.0.1:1883",
+		EnableCameras: false,
+		DisarmCode:    "4321",
+	})
+	if err != nil {
+		t.Fatalf("EnsureRingMQTTConfig failed: %v", err)
+	}
+	rawRing, _ := os.ReadFile(ringConfPath)
+	var parsed map[string]any
+	if err := json.Unmarshal(rawRing, &parsed); err != nil {
+		t.Fatalf("parse ring config.json: %v", err)
+	}
+	if parsed["mqtt_url"] != "mqtt://127.0.0.1:1883" || parsed["enable_cameras"] != false || parsed["disarm_code"] != "4321" {
+		t.Fatalf("unexpected ring-mqtt config.json: %+v", parsed)
+	}
 }

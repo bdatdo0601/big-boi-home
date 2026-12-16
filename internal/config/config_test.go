@@ -42,6 +42,17 @@ func TestParseJSONDefaultsAndOverrides(t *testing.T) {
 	if !cfg.Runtime.IsManagedHA() {
 		t.Fatalf("expected managedHA default true")
 	}
+	if cfg.Runtime.RingMQTT.Enabled || !cfg.Runtime.RingMQTT.IsManagedMosquitto() || cfg.Runtime.RingMQTT.MQTTURL != "mqtt://127.0.0.1:1883" {
+		t.Fatalf("unexpected ringMqtt defaults: %+v", cfg.Runtime.RingMQTT)
+	}
+
+	ringCfg, err := ParseJSON([]byte(`{"runtime":{"ringMqtt":{"enabled":true,"disarmCode":"1234","enableCameras":true}}}`))
+	if err != nil {
+		t.Fatalf("ParseJSON ringMqtt failed: %v", err)
+	}
+	if !ringCfg.Runtime.RingMQTT.Enabled || ringCfg.Runtime.RingMQTT.DisarmCode != "1234" || !ringCfg.Runtime.RingMQTT.EnableCameras || ringCfg.Runtime.RingMQTT.MQTTURL != "mqtt://127.0.0.1:1883" {
+		t.Fatalf("unexpected ringMqtt override: %+v", ringCfg.Runtime.RingMQTT)
+	}
 }
 
 func TestEntityAllowedAndQuietHours(t *testing.T) {

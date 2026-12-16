@@ -1,6 +1,6 @@
 {
   "name": "big-boi-home",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Bundled Home Assistant Core runtime (uv venv), mesh-proxied HA UI, thin MCP server, and filtered home.* SSE events",
   "source": "github:bdatdo0601/big-boi-home",
   "auto_update": true,
@@ -80,6 +80,26 @@
       "optional": false,
       "brew_formula": "uv",
       "help": "Install uv via Homebrew (`brew install uv`) or https://docs.astral.sh/uv/."
+    },
+    {
+      "id": "mosquitto",
+      "kind": "binary",
+      "name": "mosquitto",
+      "description": "Optional loopback MQTT broker for Ring Alarm Base Station and sensor bridge (runtime.ringMqtt.enabled)",
+      "os": ["darwin", "linux"],
+      "optional": true,
+      "brew_formula": "mosquitto",
+      "help": "Install mosquitto (`brew install mosquitto`) if enabling Ring Alarm bridge."
+    },
+    {
+      "id": "node",
+      "kind": "binary",
+      "name": "node",
+      "description": "Optional Node.js runtime for ring-mqtt sidecar (runtime.ringMqtt.enabled)",
+      "os": ["darwin", "linux"],
+      "optional": true,
+      "brew_formula": "node",
+      "help": "Install Node.js (`brew install node`) if enabling Ring Alarm bridge."
     }
   ],
   "skills": [

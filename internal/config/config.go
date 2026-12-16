@@ -77,11 +77,29 @@ type GuardrailsConfig struct {
 	AllowedWriteDomains []string `json:"allowedWriteDomains"`
 }
 
-// RuntimeConfig controls the bundled Home Assistant Core process.
+// RingMQTTConfig controls optional local Mosquitto + ring-mqtt supervision for Ring Alarm / sensors.
+type RingMQTTConfig struct {
+	Enabled          bool     `json:"enabled"`
+	ManagedMosquitto *bool    `json:"managedMosquitto,omitempty"`
+	MQTTURL          string   `json:"mqttUrl"`
+	EnableCameras    bool     `json:"enableCameras"`
+	EnableModes      bool     `json:"enableModes"`
+	EnablePanic      bool     `json:"enablePanic"`
+	DisarmCode       string   `json:"disarmCode,omitempty"`
+	LocationIDs      []string `json:"locationIds,omitempty"`
+}
+
+// IsManagedMosquitto reports whether big-boi-home supervises a loopback Mosquitto broker when RingMQTT is enabled.
+func (r RingMQTTConfig) IsManagedMosquitto() bool {
+	return r.ManagedMosquitto == nil || *r.ManagedMosquitto
+}
+
+// RuntimeConfig controls the bundled Home Assistant Core process and optional sidecars.
 type RuntimeConfig struct {
-	ManagedHA *bool  `json:"managedHA,omitempty"`
-	HAPort    int    `json:"haPort"`
-	HAHost    string `json:"haHost"`
+	ManagedHA *bool          `json:"managedHA,omitempty"`
+	HAPort    int            `json:"haPort"`
+	HAHost    string         `json:"haHost"`
+	RingMQTT  RingMQTTConfig `json:"ringMqtt"`
 }
 
 // IsManagedHA returns whether big-boi-home supervises the local Home Assistant Core process.
@@ -126,6 +144,11 @@ func Default() PluginConfig {
 			ManagedHA: &managed,
 			HAPort:    8123,
 			HAHost:    "0.0.0.0",
+			RingMQTT: RingMQTTConfig{
+				Enabled:          false,
+				ManagedMosquitto: &managed,
+				MQTTURL:          "mqtt://127.0.0.1:1883",
+			},
 		},
 	}
 }
@@ -156,6 +179,7 @@ func normalize(cfg PluginConfig) PluginConfig {
 		cfg.Runtime.HAPort = 8123
 	}
 	cfg.Runtime.HAHost = cmp.Or(strings.TrimSpace(cfg.Runtime.HAHost), "0.0.0.0")
+	cfg.Runtime.RingMQTT.MQTTURL = cmp.Or(strings.TrimSpace(cfg.Runtime.RingMQTT.MQTTURL), "mqtt://127.0.0.1:1883")
 	return cfg
 }
 

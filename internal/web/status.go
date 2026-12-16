@@ -20,6 +20,7 @@ type StatusSnapshot struct {
 	ConfigSource    string              `json:"config_source"`
 	Probe           ha.ProbeResult      `json:"probe"`
 	Supervisor      ha.SupervisorStatus `json:"supervisor"`
+	RingMQTT        *ha.RingMQTTStatus  `json:"ring_mqtt,omitempty"`
 	WebSocket       ha.WSStatus         `json:"websocket"`
 	Config          config.PluginConfig `json:"config"`
 }
@@ -58,6 +59,23 @@ func ServeStatusPage(statusFn func(context.Context) StatusSnapshot) http.Handler
 			return `<span class="warn">` + no + `</span>`
 		}
 
+		ringButton := ""
+		ringLine := `<li><strong>Ring Alarm Bridge:</strong> <span class="warn">Disabled</span> (set <code>runtime.ringMqtt.enabled=true</code> to enable)</li>`
+		if snap.RingMQTT != nil && snap.RingMQTT.Enabled {
+			ringOK := snap.RingMQTT.State == "connected"
+			ringLabel := snap.RingMQTT.State
+			if snap.RingMQTT.AuthUIReachable && !ringOK {
+				ringButton = ` <a class="btn" href="/_fleet/ring-auth/">Sign in to Ring (2FA)</a>`
+			}
+			ringLine = fmt.Sprintf(
+				`<li><strong>Ring Alarm Bridge:</strong> %s (state: <code>%s</code>, mosquitto: <code>%s</code>, mqtt=%v)</li>`,
+				badge(ringOK, "Connected", "Action needed / "+html.EscapeString(ringLabel)),
+				html.EscapeString(ringLabel),
+				html.EscapeString(snap.RingMQTT.MosquittoState),
+				snap.RingMQTT.MQTTReachable,
+			)
+		}
+
 		_, _ = fmt.Fprintf(w, `<!doctype html>
 <html lang="en">
 <head>
@@ -71,12 +89,12 @@ func ServeStatusPage(statusFn func(context.Context) StatusSnapshot) http.Handler
     code, pre { background: #f3f4f6; border-radius: 6px; padding: 0.15rem 0.35rem; font-size: 0.9rem; }
     pre { padding: 0.75rem 1rem; overflow-x: auto; }
     ul { padding-left: 1.25rem; }
-    a.btn { display: inline-block; padding: 0.5rem 0.9rem; background: #111827; color: #fff; text-decoration: none; border-radius: 8px; font-weight: 500; }
+    a.btn { display: inline-block; margin-right: 0.5rem; padding: 0.5rem 0.9rem; background: #111827; color: #fff; text-decoration: none; border-radius: 8px; font-weight: 500; }
   </style>
 </head>
 <body>
   <h1>big-boi-home <small>(%s)</small></h1>
-  <p><a class="btn" href="/">Open Home Assistant UI</a></p>
+  <p><a class="btn" href="/">Open Home Assistant UI</a>%s</p>
 
   <div class="card">
     <h2>Checklist</h2>
@@ -85,6 +103,7 @@ func ServeStatusPage(statusFn func(context.Context) StatusSnapshot) http.Handler
       <li><strong>Home Assistant HTTP:</strong> %s (root=%d, api=%d)</li>
       <li><strong>1Password Token:</strong> %s</li>
       <li><strong>WebSocket Events:</strong> %s</li>
+      %s
       <li><strong>Write Guardrail:</strong> <code>readOnly=%v</code> (source: <code>%s</code>)</li>
     </ul>
   </div>
@@ -99,11 +118,13 @@ func ServeStatusPage(statusFn func(context.Context) StatusSnapshot) http.Handler
 fleet plugin restart big-boi-home</pre>
       </li>
       <li>Add Nest, Ring, and smart lights under <strong>Settings -&gt; Devices &amp; services</strong> in Home Assistant.</li>
+      <li>Optional Ring Alarm Base Station: enable <code>runtime.ringMqtt.enabled</code>, sign in at <a href="/_fleet/ring-auth/">/_fleet/ring-auth/</a>, and add the <strong>MQTT</strong> integration in Home Assistant targeting <code>127.0.0.1:1883</code>.</li>
     </ol>
   </div>
 </body>
 </html>`,
 			html.EscapeString(snap.Version),
+			ringButton,
 			badge(runtimeReady, "Ready", "Pending"),
 			html.EscapeString(snap.Supervisor.State),
 			badge(haOnline, "Online", "Starting"),
@@ -111,6 +132,7 @@ fleet plugin restart big-boi-home</pre>
 			snap.Probe.APIStatus,
 			badge(tokenLinked, "Configured", "Not linked yet"),
 			badge(wsConnected, "Connected", "Disconnected"),
+			ringLine,
 			snap.Config.Guardrails.ReadOnly,
 			html.EscapeString(snap.ConfigSource),
 		)

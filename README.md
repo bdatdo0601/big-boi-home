@@ -19,6 +19,12 @@ Fleet stays completely free of vendor-specific device logic; Nest, Ring, Philips
 ./scripts/setup.sh --skip-token
 ```
 
+To also bundle the Ring Alarm bridge (`mosquitto` + `ring-mqtt`), pass `--with-ring-alarm`:
+
+```bash
+./scripts/setup.sh --with-ring-alarm --skip-token
+```
+
 Or install from the published GitHub Release:
 
 ```bash
@@ -31,7 +37,8 @@ Or install from the published GitHub Release:
 2. Create your owner admin account and enable MFA.
 3. Add integrations under **Settings -> Devices & services**:
    - **Google Nest:** Register in the Google Device Access Console (US$5 fee), enable Smart Device Management API, publish OAuth consent screen to **Production**, and add **Google Nest**.
-   - **Ring:** Add the built-in **Ring** integration and complete 2FA.
+   - **Ring Cameras / Doorbells:** Add the built-in **Ring** integration and complete 2FA.
+   - **Ring Alarm Base Station & Sensors (optional):** Enable `runtime.ringMqtt.enabled`, open `https://home.<your-mesh-domain>/_fleet/ring-auth/` to sign into Ring with 2FA, then add the **MQTT** integration (`127.0.0.1:1883`) in Home Assistant.
    - **Smart Lights:** Add **Philips Hue** (local bridge), **Matter**, or vendor integrations.
 4. Create a Long-Lived Access Token named `fleet-ha-plugin` under **Profile -> Security -> Long-lived access tokens**.
 
@@ -47,6 +54,7 @@ Or install from the published GitHub Release:
 
 - `/` — Reverse proxy (HTTP + WebSocket) to the full Home Assistant UI
 - `/_fleet` — Onboarding checklist and live runtime/token/WebSocket status
+- `/_fleet/ring-auth/` — Mesh-proxied Ring 2FA authenticator UI (when `runtime.ringMqtt.enabled` is true)
 - `/healthz` — JSON health check
 - `/mcp` — Streamable HTTP MCP server (`ha_health`, `ha_list_states`, `ha_get_state`, `ha_list_areas`, `ha_list_services`, `ha_get_history`, `ha_call_service`, `ha_call_privileged_service`)
 - `/events/stream` — SSE stream (`fleet.event.v1`) emitting `home.*` events

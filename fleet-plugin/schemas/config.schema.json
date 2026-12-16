@@ -176,6 +176,60 @@
           "type": "string",
           "title": "Home Assistant Bind Host",
           "default": "0.0.0.0"
+        },
+        "ringMqtt": {
+          "type": "object",
+          "title": "Ring Alarm Bridge (Mosquitto + ring-mqtt)",
+          "description": "Opt-in managed loopback Mosquitto broker and ring-mqtt bridge for Ring Alarm Base Station, keypad, contact/motion sensors, and Z-Wave locks.",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Enable Managed Ring-MQTT",
+              "description": "When true, big-boi-home supervises loopback Mosquitto (127.0.0.1:1883) and ring-mqtt.",
+              "default": false
+            },
+            "managedMosquitto": {
+              "type": "boolean",
+              "title": "Supervise Loopback Mosquitto",
+              "description": "Run a loopback-only Mosquitto broker on 127.0.0.1:1883 automatically when not already listening.",
+              "default": true
+            },
+            "mqttUrl": {
+              "type": "string",
+              "title": "MQTT Broker URL",
+              "description": "MQTT connection URL passed to ring-mqtt.",
+              "default": "mqtt://127.0.0.1:1883"
+            },
+            "enableCameras": {
+              "type": "boolean",
+              "title": "Expose Ring Cameras via MQTT",
+              "description": "Keep false if cameras/doorbells already use Home Assistant's built-in Ring integration.",
+              "default": false
+            },
+            "enableModes": {
+              "type": "boolean",
+              "title": "Expose Ring Modes Entity",
+              "default": false
+            },
+            "enablePanic": {
+              "type": "boolean",
+              "title": "Expose Ring Panic Buttons",
+              "default": false
+            },
+            "disarmCode": {
+              "type": "string",
+              "title": "Optional Alarm Disarm PIN",
+              "description": "Optional PIN required by Home Assistant when disarming the Ring Alarm.",
+              "default": ""
+            },
+            "locationIds": {
+              "type": "array",
+              "title": "Ring Location IDs",
+              "description": "Optional list of Ring location IDs to filter.",
+              "items": { "type": "string" }
+            }
+          }
         }
       }
     }

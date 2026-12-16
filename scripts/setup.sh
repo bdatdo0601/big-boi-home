@@ -14,6 +14,7 @@ ITEM="plugin-$PLUGIN_NAME"
 SKIP_TOKEN=false
 TOKEN_ONLY=false
 FROM_RELEASE=false
+WITH_RING_ALARM=false
 HA_URL="${HA_URL:-http://127.0.0.1:8123}"
 PLUGIN_URL="http://127.0.0.1:18435"
 
@@ -25,6 +26,7 @@ Options:
   --skip-token         Bootstrap HA Core and install/start the Fleet plugin without prompting for HA_TOKEN
   --token-only         Only prompt for the HA long-lived token, save to 1Password, restart plugin, and verify
   --from-release       Install from GitHub release (github:bdatdo0601/big-boi-home) instead of building locally
+  --with-ring-alarm    Also bootstrap mosquitto + ring-mqtt and enable runtime.ringMqtt.enabled
   --vault <name>       1Password vault name (default: FleetAgent)
   --item <name>        1Password item name (default: plugin-big-boi-home)
   --state-dir <dir>    Fleet state directory (default: ~/.fleet)
@@ -37,6 +39,7 @@ while [[ $# -gt 0 ]]; do
     --skip-token) SKIP_TOKEN=true; shift ;;
     --token-only) TOKEN_ONLY=true; shift ;;
     --from-release) FROM_RELEASE=true; shift ;;
+    --with-ring-alarm) WITH_RING_ALARM=true; shift ;;
     --vault) VAULT="$2"; shift 2 ;;
     --item) ITEM="$2"; shift 2 ;;
     --state-dir) STATE_DIR="$2"; shift 2 ;;
@@ -110,13 +113,21 @@ require_cmd uv "install via 'brew install uv' or https://docs.astral.sh/uv/"
 require_cmd curl "curl is required for health probes"
 
 if [[ "$TOKEN_ONLY" == false ]]; then
+  BOOTSTRAP_FLAGS=(--data-dir "$DATA_DIR")
+  if [[ "$WITH_RING_ALARM" == true ]]; then
+    require_cmd mosquitto "install via 'brew install mosquitto'"
+    require_cmd node "install via 'brew install node'"
+    require_cmd npm "install via 'brew install node'"
+    BOOTSTRAP_FLAGS+=(--ring-mqtt)
+  fi
+
   STAGE_DIR="$REPO_ROOT/dist-stage"
   if [[ "$FROM_RELEASE" == true ]]; then
     echo "==> Installing big-boi-home from GitHub release..."
     "$FLEET_BIN" plugin install --state-dir "$STATE_DIR" "github:bdatdo0601/$PLUGIN_NAME"
     BIN_PATH="$STATE_DIR/plugins/$PLUGIN_NAME/runtime/$PLUGIN_NAME"
     echo "==> Bootstrapping Home Assistant Core uv venv at $DATA_DIR..."
-    DATA_DIR="$DATA_DIR" "$BIN_PATH" bootstrap --data-dir "$DATA_DIR"
+    DATA_DIR="$DATA_DIR" "$BIN_PATH" bootstrap "${BOOTSTRAP_FLAGS[@]}"
   else
     require_cmd go "Go toolchain is required for local builds (or pass --from-release)"
     echo "==> Building big-boi-home binary..."
@@ -128,11 +139,16 @@ if [[ "$TOKEN_ONLY" == false ]]; then
     cp -R "$REPO_ROOT/fleet-plugin/skills" "$STAGE_DIR/skills"
 
     echo "==> Bootstrapping Home Assistant Core uv venv at $DATA_DIR..."
-    "$STAGE_DIR/runtime/$PLUGIN_NAME" bootstrap --data-dir "$DATA_DIR"
+    "$STAGE_DIR/runtime/$PLUGIN_NAME" bootstrap "${BOOTSTRAP_FLAGS[@]}"
 
     echo "==> Installing Fleet plugin from $STAGE_DIR..."
     "$FLEET_BIN" plugin install --state-dir "$STATE_DIR" "$STAGE_DIR"
     rm -rf "$STAGE_DIR"
+  fi
+
+  if [[ "$WITH_RING_ALARM" == true ]]; then
+    echo "==> Enabling managed Ring Alarm bridge (runtime.ringMqtt.enabled=true)..."
+    "$FLEET_BIN" plugin config set --state-dir "$STATE_DIR" --json-data '{"runtime":{"ringMqtt":{"enabled":true}}}' "$PLUGIN_NAME"
   fi
 
   echo "==> Waiting for plugin healthz ($PLUGIN_URL/healthz)..."
@@ -166,6 +182,9 @@ echo "Home Assistant UI URLs:"
 echo "  Mesh (SSO-protected): $MESH_URL"
 echo "  LAN (local network):  http://$LAN_IP:8123"
 echo "  Plugin status page:   $MESH_URL/_fleet"
+if [[ "$WITH_RING_ALARM" == true ]]; then
+  echo "  Ring Alarm 2FA UI:    $MESH_URL/_fleet/ring-auth/"
+fi
 
 if [[ "$SKIP_TOKEN" == true ]]; then
   echo ""
@@ -194,8 +213,10 @@ unset HA_TOKEN_INPUT
 echo "==> Restarting $PLUGIN_NAME..."
 "$FLEET_BIN" plugin restart --state-dir "$STATE_DIR" "$PLUGIN_NAME"
 
-for _ in $(seq 1 30); do
-  if curl -fsS "$PLUGIN_URL/healthz" | grep -q '"ha_token_configured":true'; then
+for _ in $(seq 1 60); do
+  health_json="$(curl -fsS "$PLUGIN_URL/healthz" 2>/dev/null || true)"
+  ha_code="$(curl -s -o /dev/null -w '%{http_code}' "$HA_URL/" || true)"
+  if [[ "$ha_code" == "200" || "$ha_code" == "302" ]] && echo "$health_json" | grep -q '"ha_token_configured":true' && echo "$health_json" | grep -q '"connected":true'; then
     break
   fi
   sleep 1

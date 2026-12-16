@@ -86,3 +86,62 @@ func TestHAProxyFallbackAndStatusPage(t *testing.T) {
 		t.Fatalf("expected 200 status page, got %d", stRec.Code)
 	}
 }
+
+func TestRingAuthProxyAndConnectedFallback(t *testing.T) {
+	ringSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/get-state":
+			_, _ = w.Write([]byte(`{"connected":false,"displayName":"ring-mqtt-test"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/submit-account":
+			_, _ = w.Write([]byte(`{"requires2fa":true}`))
+		default:
+			_, _ = w.Write([]byte(`<html>Ring Authenticator</html>`))
+		}
+	}))
+	defer ringSrv.Close()
+
+	ringProxy, err := NewRingAuthProxy(ringSrv.URL, nil)
+	if err != nil {
+		t.Fatalf("NewRingAuthProxy failed: %v", err)
+	}
+	stripped := http.StripPrefix("/_fleet/ring-auth", ringProxy)
+
+	recGet := httptest.NewRecorder()
+	stripped.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/_fleet/ring-auth/get-state", nil))
+	if recGet.Code != http.StatusOK || !strings.Contains(recGet.Body.String(), `"ring-mqtt-test"`) {
+		t.Fatalf("unexpected proxied /get-state: %d %s", recGet.Code, recGet.Body.String())
+	}
+
+	recPost := httptest.NewRecorder()
+	stripped.ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, "/_fleet/ring-auth/submit-account", strings.NewReader("email=a&password=b")))
+	if recPost.Code != http.StatusOK || !strings.Contains(recPost.Body.String(), `"requires2fa":true`) {
+		t.Fatalf("unexpected proxied /submit-account: %d %s", recPost.Code, recPost.Body.String())
+	}
+
+	// Connected fallback when port 55123 is closed.
+	closedProxy, err := NewRingAuthProxy("http://127.0.0.1:1", func(context.Context) StatusSnapshot {
+		return StatusSnapshot{
+			RingMQTT: &ha.RingMQTTStatus{Enabled: true, State: "connected"},
+		}
+	})
+	if err != nil {
+		t.Fatalf("NewRingAuthProxy closed failed: %v", err)
+	}
+	recClosed := httptest.NewRecorder()
+	closedProxy.ServeHTTP(recClosed, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recClosed.Code != http.StatusOK || !strings.Contains(recClosed.Body.String(), "Already Connected") {
+		t.Fatalf("expected 200 connected fallback, got %d %s", recClosed.Code, recClosed.Body.String())
+	}
+
+	// Status page renders 2FA button when auth_ui_reachable is true.
+	stRec := httptest.NewRecorder()
+	ServeStatusPage(func(context.Context) StatusSnapshot {
+		return StatusSnapshot{
+			Version:  "0.2.0",
+			RingMQTT: &ha.RingMQTTStatus{Enabled: true, State: "needs_2fa", AuthUIReachable: true},
+		}
+	})(stRec, httptest.NewRequest(http.MethodGet, "/_fleet", nil))
+	if !strings.Contains(stRec.Body.String(), "/_fleet/ring-auth/") {
+		t.Fatalf("expected /_fleet/ring-auth/ link on status page")
+	}
+}

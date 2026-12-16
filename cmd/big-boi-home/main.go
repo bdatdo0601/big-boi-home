@@ -26,7 +26,7 @@ import (
 )
 
 // Version is stamped at build time via -ldflags.
-var Version = "0.1.1"
+var Version = "0.2.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -81,12 +81,21 @@ func runBootstrap(args []string) error {
 	fs := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
 	dataDir := fs.String("data-dir", defaultDataDir(), "plugin data directory")
 	upgrade := fs.Bool("upgrade", false, "upgrade Home Assistant package if already installed")
+	withRingMQTT := fs.Bool("ring-mqtt", false, "also bootstrap ring-mqtt and mosquitto config")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return ha.Bootstrap(ctx, *dataDir, *upgrade, os.Stdout)
+	if err := ha.Bootstrap(ctx, *dataDir, *upgrade, os.Stdout); err != nil {
+		return err
+	}
+	if *withRingMQTT {
+		cfgStore := config.NewStore(*dataDir, "", "")
+		cfg, _ := cfgStore.Reload(ctx)
+		return ha.BootstrapRingMQTT(ctx, *dataDir, cfg.Runtime.RingMQTT, os.Stdout)
+	}
+	return nil
 }
 
 func runServe(args []string) error {
@@ -119,11 +128,13 @@ func runServe(args []string) error {
 	broker := stream.NewBroker(cfgStore)
 	wsClient := ha.NewWSClient(haClient, broker.HandleWSEvent, broker.HandleHealthChange)
 	supervisor := ha.NewSupervisor(*dataDir, managed, os.Stdout)
+	ringSup := ha.NewRingMQTTSupervisor(*dataDir, cfgStore, os.Stdout)
 	mcpSrv := mcp.NewServer(haClient, wsClient, supervisor, cfgStore)
 
 	statusFn := func(probeCtx context.Context) web.StatusSnapshot {
 		pCtx, cancel := context.WithTimeout(probeCtx, 2*time.Second)
 		defer cancel()
+		ringSt := ringSup.Status()
 		return web.StatusSnapshot{
 			Plugin:          "big-boi-home",
 			Version:         Version,
@@ -132,21 +143,27 @@ func runServe(args []string) error {
 			ConfigSource:    cfgStore.Source(),
 			Probe:           haClient.ProbeUnauthenticated(pCtx),
 			Supervisor:      supervisor.Status(),
+			RingMQTT:        &ringSt,
 			WebSocket:       wsClient.Status(),
 			Config:          cfgStore.Current(),
 		}
 	}
 
-	mux, err := buildMux(haClient.BaseURL(), cfgStore, mcpSrv, broker, statusFn)
+	ringAuthURL := cmp.Or(strings.TrimSpace(os.Getenv("RING_AUTH_URL")), "http://127.0.0.1:55123")
+	mux, err := buildMux(haClient.BaseURL(), ringAuthURL, cfgStore, mcpSrv, broker, statusFn, ringSup.NotifyConfigChanged)
 	if err != nil {
 		return err
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		supervisor.Run(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		ringSup.Run(ctx)
 	}()
 	go func() {
 		defer wg.Done()
@@ -186,12 +203,18 @@ func runServe(args []string) error {
 
 func buildMux(
 	haURL string,
+	ringAuthURL string,
 	cfgStore *config.Store,
 	mcpSrv *mcp.Server,
 	broker *stream.Broker,
 	statusFn func(context.Context) web.StatusSnapshot,
+	onReload func(),
 ) (http.Handler, error) {
 	proxy, err := web.NewHAProxy(haURL, statusFn)
+	if err != nil {
+		return nil, err
+	}
+	ringProxy, err := web.NewRingAuthProxy(ringAuthURL, statusFn)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +231,9 @@ func buildMux(
 			http.Error(w, rErr.Error(), http.StatusInternalServerError)
 			return
 		}
+		if onReload != nil {
+			onReload()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":     true,
@@ -217,6 +243,10 @@ func buildMux(
 	}))
 	mux.HandleFunc("GET /_fleet", web.ServeStatusPage(statusFn))
 	mux.HandleFunc("GET /_fleet/api/status", web.ServeStatusJSON(statusFn))
+	mux.HandleFunc("GET /_fleet/ring-auth", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/_fleet/ring-auth/", http.StatusFound)
+	})
+	mux.Handle("/_fleet/ring-auth/", http.StripPrefix("/_fleet/ring-auth", ringProxy))
 	mux.Handle("/", proxy)
 	return mux, nil
 }
@@ -281,6 +311,10 @@ func runDoctor(args []string) error {
 		_ = json.NewDecoder(resp.Body).Decode(&snap)
 		_ = resp.Body.Close()
 		check("plugin-healthz", resp.StatusCode == http.StatusOK, fmt.Sprintf("http=%d token=%v ws=%v", resp.StatusCode, snap.TokenConfigured, snap.WebSocket.Connected))
+		if snap.RingMQTT != nil && snap.RingMQTT.Enabled {
+			ringOK := snap.RingMQTT.MQTTReachable && (snap.RingMQTT.State == "connected" || snap.RingMQTT.State == "needs_2fa")
+			check("ring-mqtt", ringOK, fmt.Sprintf("state=%s mosquitto=%s mqtt=%v", snap.RingMQTT.State, snap.RingMQTT.MosquittoState, snap.RingMQTT.MQTTReachable))
+		}
 	}
 
 	mcpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(*pluginURL, "/")+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
