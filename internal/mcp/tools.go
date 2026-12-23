@@ -3,11 +3,13 @@ package mcp
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bdatdo0601/big-boi-home/internal/config"
 	"github.com/bdatdo0601/big-boi-home/internal/ha"
@@ -118,6 +120,20 @@ func (s *Server) toolDefinitions() []toolDefinition {
 			Annotations: &toolAnnotations{ReadOnlyHint: true},
 		},
 		{
+			Name:        "ha_camera_snapshot",
+			Description: "Capture a camera image from Home Assistant and return it directly as an MCP image block plus metadata. Automatically upgrades dark/placeholder camera_proxy frames (e.g. WebRTC-only Google Nest cameras/doorbells) via live WebRTC keyframe capture or latest Nest event media.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"entity_id":   map[string]any{"type": "string", "description": "Target camera entity_id (e.g. camera.front_door_front_door)"},
+					"source":      map[string]any{"type": "string", "description": "Optional capture mode: auto (default: proxy -> webrtc -> event_media), proxy, webrtc, or event_media"},
+					"timeout_sec": map[string]any{"type": "integer", "description": "Optional timeout in seconds for live WebRTC capture (default 12, max 30)"},
+				},
+				"required": []string{"entity_id"},
+			},
+			Annotations: &toolAnnotations{ReadOnlyHint: true},
+		},
+		{
 			Name:        "ha_call_service",
 			Description: "Call a routine Home Assistant service (light, switch, climate, fan, media_player, scene, script, input_*). Security-sensitive domains must use ha_call_privileged_service.",
 			InputSchema: map[string]any{
@@ -151,34 +167,36 @@ func (s *Server) toolDefinitions() []toolDefinition {
 	}
 }
 
-func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool, *rpcError) {
+func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (toolCallResult, *rpcError) {
 	switch name {
 	case "ha_health":
 		res, isErr := s.toolHealth(ctx)
-		return res, isErr, nil
+		return textResult(res, isErr), nil
 	case "ha_list_states":
 		res, isErr := s.toolListStates(ctx, rawArgs)
-		return res, isErr, nil
+		return textResult(res, isErr), nil
 	case "ha_get_state":
 		res, isErr := s.toolGetState(ctx, rawArgs)
-		return res, isErr, nil
+		return textResult(res, isErr), nil
 	case "ha_list_areas":
 		res, isErr := s.toolListAreas(ctx)
-		return res, isErr, nil
+		return textResult(res, isErr), nil
 	case "ha_list_services":
 		res, isErr := s.toolListServices(ctx, rawArgs)
-		return res, isErr, nil
+		return textResult(res, isErr), nil
 	case "ha_get_history":
 		res, isErr := s.toolGetHistory(ctx, rawArgs)
-		return res, isErr, nil
+		return textResult(res, isErr), nil
+	case "ha_camera_snapshot":
+		return s.toolCameraSnapshot(ctx, rawArgs), nil
 	case "ha_call_service":
 		res, isErr := s.toolCallService(ctx, rawArgs, false)
-		return res, isErr, nil
+		return textResult(res, isErr), nil
 	case "ha_call_privileged_service":
 		res, isErr := s.toolCallService(ctx, rawArgs, true)
-		return res, isErr, nil
+		return textResult(res, isErr), nil
 	default:
-		return "", false, &rpcError{Code: -32601, Message: "unknown tool: " + name}
+		return toolCallResult{}, &rpcError{Code: -32601, Message: "unknown tool: " + name}
 	}
 }
 
@@ -319,11 +337,16 @@ func (s *Server) toolListAreas(ctx context.Context) (string, bool) {
 		return err.Error(), true
 	}
 	ents, _ := s.wsClient.ListEntityRegistry(ctx)
+	deviceAreas := s.deviceAreaMap(ctx)
 
 	byArea := make(map[string][]string, len(areas))
 	for _, e := range ents {
-		if e.AreaID != "" && e.Disabled == nil {
-			byArea[e.AreaID] = append(byArea[e.AreaID], e.EntityID)
+		if e.Disabled != nil {
+			continue
+		}
+		areaID := cmp.Or(e.AreaID, deviceAreas[e.DeviceID])
+		if areaID != "" {
+			byArea[areaID] = append(byArea[areaID], e.EntityID)
 		}
 	}
 	type areaOut struct {
@@ -391,6 +414,44 @@ func (s *Server) toolGetHistory(ctx context.Context, rawArgs json.RawMessage) (s
 	})
 }
 
+func (s *Server) toolCameraSnapshot(ctx context.Context, rawArgs json.RawMessage) toolCallResult {
+	var args struct {
+		EntityID   string `json:"entity_id"`
+		Source     string `json:"source"`
+		TimeoutSec int    `json:"timeout_sec"`
+	}
+	if !unmarshalArgs(rawArgs, &args) || strings.TrimSpace(args.EntityID) == "" {
+		return textResult("entity_id is required", true)
+	}
+	var timeout time.Duration
+	if args.TimeoutSec > 0 {
+		timeout = time.Duration(args.TimeoutSec) * time.Second
+	}
+	snap, err := ha.CaptureCameraSnapshot(ctx, s.haClient, s.wsClient, args.EntityID, ha.CameraSnapshotOptions{
+		Source:  args.Source,
+		Timeout: timeout,
+	})
+	if err != nil {
+		return textResult(err.Error(), true)
+	}
+	metaText, isErr := marshalCompact(snap)
+	if isErr {
+		return textResult(metaText, true)
+	}
+	return toolCallResult{
+		Content: []contentBlock{
+			{Type: "text", Text: metaText},
+			{
+				Type:     "image",
+				Data:     base64.StdEncoding.EncodeToString(snap.Data),
+				MimeType: snap.MIMEType,
+			},
+		},
+		StructuredContent: snap,
+		IsError:           false,
+	}
+}
+
 func (s *Server) toolCallService(ctx context.Context, rawArgs json.RawMessage, privileged bool) (string, bool) {
 	var args struct {
 		Domain   string         `json:"domain"`
@@ -450,6 +511,23 @@ func (s *Server) toolCallService(ctx context.Context, rawArgs json.RawMessage, p
 	})
 }
 
+func (s *Server) deviceAreaMap(ctx context.Context) map[string]string {
+	out := make(map[string]string)
+	if s.wsClient == nil {
+		return out
+	}
+	devs, err := s.wsClient.ListDeviceRegistry(ctx)
+	if err != nil {
+		return out
+	}
+	for _, d := range devs {
+		if d.ID != "" && d.AreaID != "" {
+			out[d.ID] = d.AreaID
+		}
+	}
+	return out
+}
+
 func (s *Server) resolveEntityAreaMap(ctx context.Context) map[string]string {
 	out := make(map[string]string)
 	if s.wsClient == nil || !s.wsClient.Status().Connected {
@@ -467,8 +545,10 @@ func (s *Server) resolveEntityAreaMap(ctx context.Context) map[string]string {
 	if err != nil {
 		return out
 	}
+	deviceAreas := s.deviceAreaMap(ctx)
 	for _, e := range ents {
-		if name, ok := areaNames[e.AreaID]; ok {
+		areaID := cmp.Or(e.AreaID, deviceAreas[e.DeviceID])
+		if name, ok := areaNames[areaID]; ok {
 			out[e.EntityID] = name
 		}
 	}

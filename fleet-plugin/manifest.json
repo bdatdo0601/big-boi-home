@@ -1,6 +1,6 @@
 {
   "name": "big-boi-home",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Bundled Home Assistant Core runtime (uv venv), mesh-proxied HA UI, thin MCP server, and filtered home.* SSE events",
   "source": "github:bdatdo0601/big-boi-home",
   "auto_update": true,
@@ -114,6 +114,16 @@
       "optional": true,
       "brew_formula": "node",
       "help": "Install Node.js (`brew install node`) if enabling Ring Alarm bridge."
+    },
+    {
+      "id": "ffmpeg",
+      "kind": "binary",
+      "name": "ffmpeg",
+      "description": "Optional ffmpeg binary for decoding live WebRTC camera keyframes (e.g. Google Nest Doorbell snapshots)",
+      "os": ["darwin", "linux"],
+      "optional": true,
+      "brew_formula": "ffmpeg",
+      "help": "Install ffmpeg (`brew install ffmpeg`) to enable live WebRTC frame capture in ha_camera_snapshot."
     }
   ],
   "skills": [
