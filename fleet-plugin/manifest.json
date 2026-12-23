@@ -42,6 +42,27 @@
       "mode": "none"
     }
   },
+  "tool_provider": {
+    "protocol": "mcp-http",
+    "endpoint": "http://127.0.0.1:18435/mcp"
+  },
+  "packs": [
+    {
+      "slug": "big-boi-home",
+      "skill_dir": "./skills/big-boi-home",
+      "endpoint": "http://127.0.0.1:18435/mcp",
+      "exposure": {
+        "profile": "personal",
+        "tags": {
+          "any": ["personal"]
+        }
+      },
+      "approval": {
+        "default": "never",
+        "require_approval_tools": ["ha_call_privileged_service"]
+      }
+    }
+  ],
   "mcp": {
     "url": "http://127.0.0.1:18435/mcp",
     "transport": "streamable-http",
