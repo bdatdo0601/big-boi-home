@@ -232,6 +232,58 @@ func (c *Client) CallService(ctx context.Context, domain, service string, payloa
 	return out, err
 }
 
+// GetBinary performs an authenticated GET request against Home Assistant and returns raw bytes + Content-Type.
+func (c *Client) GetBinary(ctx context.Context, pathWithQuery string, maxBytes int64) ([]byte, string, error) {
+	tok := c.currentToken()
+	if tok == "" {
+		return nil, "", ErrTokenMissing
+	}
+	cleanPath := strings.TrimSpace(pathWithQuery)
+	if cleanPath == "" || !strings.HasPrefix(cleanPath, "/") || strings.HasPrefix(cleanPath, "//") {
+		return nil, "", fmt.Errorf("invalid Home Assistant path %q", pathWithQuery)
+	}
+	if maxBytes <= 0 || maxBytes > maxHARespBytes {
+		maxBytes = maxHARespBytes
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+cleanPath, nil)
+	if err != nil {
+		return nil, "", errors.New(c.Scrub(err.Error()))
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, "", errors.New(c.Scrub(err.Error()))
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, "", errors.New(c.Scrub(err.Error()))
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, "", fmt.Errorf("HA GET %s exceeded %d-byte limit", cleanPath, maxBytes)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(raw))
+		if len(msg) > 256 {
+			msg = msg[:256]
+		}
+		return nil, "", fmt.Errorf("HA GET %s: HTTP %d: %s", cleanPath, resp.StatusCode, c.Scrub(msg))
+	}
+	return raw, resp.Header.Get("Content-Type"), nil
+}
+
+// GetCameraProxy fetches a camera snapshot image from GET /api/camera_proxy/<entity_id>.
+func (c *Client) GetCameraProxy(ctx context.Context, entityID string) ([]byte, string, error) {
+	cleanID := strings.TrimSpace(entityID)
+	if cleanID == "" || strings.ContainsAny(cleanID, "/\\ ") {
+		return nil, "", fmt.Errorf("invalid camera entity_id %q", entityID)
+	}
+	return c.GetBinary(ctx, "/api/camera_proxy/"+url.PathEscape(cleanID), maxHARespBytes)
+}
+
 func (c *Client) doJSON(ctx context.Context, method, pathWithQuery string, reqBody any, out any) error {
 	tok := c.currentToken()
 	if tok == "" {

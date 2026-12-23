@@ -2,7 +2,11 @@ package mcp
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,6 +49,15 @@ func TestMCPToolsAndDomainGuardrails(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"entity_id":"light.kitchen","state":"on"}]`))
 		case "/api/services/lock/unlock":
 			_, _ = w.Write([]byte(`[{"entity_id":"lock.front_door","state":"unlocked"}]`))
+		case "/api/states/camera.front_door_front_door":
+			_, _ = w.Write([]byte(`{"entity_id":"camera.front_door_front_door","state":"streaming","attributes":{"friendly_name":"Front Door"}}`))
+		case "/api/camera_proxy/camera.front_door_front_door":
+			img := image.NewRGBA(image.Rect(0, 0, 32, 24))
+			img.SetRGBA(0, 0, color.RGBA{R: 200, G: 100, B: 50, A: 255})
+			var jb bytes.Buffer
+			_ = jpeg.Encode(&jb, img, &jpeg.Options{Quality: 80})
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(jb.Bytes())
 		default:
 			http.NotFound(w, r)
 		}
@@ -58,14 +71,36 @@ func TestMCPToolsAndDomainGuardrails(t *testing.T) {
 	srv := NewServer(haClient, nil, nil, st)
 	h := srv.HTTPHandler()
 
-	// 1. tools/list returns all 8 tools.
+	// 1. tools/list returns all 9 tools (including ha_camera_snapshot).
 	code, res := callMCP(t, h, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	if code != http.StatusOK {
 		t.Fatalf("tools/list code = %d", code)
 	}
 	tools := res["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 8 {
-		t.Fatalf("expected 8 MCP tools, got %d", len(tools))
+	if len(tools) != 9 {
+		t.Fatalf("expected 9 MCP tools, got %d", len(tools))
+	}
+
+	// 1b. ha_camera_snapshot returns text metadata, base64 image block, and structuredContent.
+	_, snapRes := callMCP(t, h, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"ha_camera_snapshot","arguments":{"entity_id":"camera.front_door_front_door"}}}`)
+	snapResult := snapRes["result"].(map[string]any)
+	if snapResult["isError"].(bool) {
+		t.Fatalf("expected ha_camera_snapshot to succeed, got %+v", snapResult)
+	}
+	content := snapResult["content"].([]any)
+	if len(content) != 2 {
+		t.Fatalf("expected 2 content blocks (text + image), got %d", len(content))
+	}
+	imgBlock := content[1].(map[string]any)
+	if imgBlock["type"] != "image" || imgBlock["mimeType"] != "image/jpeg" {
+		t.Fatalf("unexpected image block: %+v", imgBlock)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(imgBlock["data"].(string))
+	if err != nil || len(decoded) < 2 || decoded[0] != 0xff || decoded[1] != 0xd8 {
+		t.Fatalf("expected valid JPEG bytes in image block, err=%v len=%d", err, len(decoded))
+	}
+	if sc, ok := snapResult["structuredContent"].(map[string]any); !ok || sc["source"] != ha.SnapshotSourceProxy {
+		t.Fatalf("expected structuredContent with source=%s, got %+v", ha.SnapshotSourceProxy, snapResult["structuredContent"])
 	}
 
 	// 2. ha_list_states filters by domain.

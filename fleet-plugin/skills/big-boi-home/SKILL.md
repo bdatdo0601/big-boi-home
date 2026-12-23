@@ -21,6 +21,10 @@ Use `mcp__big-boi-home__ha_*` tools to read home state and control devices provi
 
 ## Common Workflows
 
+- **"Check camera / is someone or a car at the front door?"**:
+  1. Call `mcp__big-boi-home__ha_list_states({ domain: "camera" })` to find the camera `entity_id` (e.g. `camera.front_door_front_door`).
+  2. Call `mcp__big-boi-home__ha_camera_snapshot({ entity_id })` (read-only). It returns the image directly into your vision context plus metadata (`source`, `stats`, `likely_placeholder`, `warning`), and automatically upgrades dark WebRTC placeholders (e.g. Google Nest Doorbell) via live WebRTC capture or latest Nest event media.
+  3. Never use `camera.snapshot` via `ha_call_privileged_service`, loopback `curl`, or spawned agents to copy snapshot files — use `ha_camera_snapshot` directly.
 - **"Show me home status" / status overview:**
   1. Call `mcp__big-boi-home__ha_list_states` across relevant domains (`climate`, `lock`, `light`, `binary_sensor`) or call `ha_list_areas`.
   2. When rendering a rich status summary in Fleet Assistant chat, call `render_a2ui` with grouped status cards (Climate, Security/Doorbell, Lights) and action buttons for quick toggles.

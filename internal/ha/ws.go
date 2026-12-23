@@ -30,6 +30,43 @@ type EntityRegistryEntry struct {
 	Disabled any    `json:"disabled_by,omitempty"`
 }
 
+// DeviceRegistryEntry maps a device_id to an area_id and human-readable name.
+type DeviceRegistryEntry struct {
+	ID         string `json:"id"`
+	Name       string `json:"name,omitempty"`
+	NameByUser string `json:"name_by_user,omitempty"`
+	AreaID     string `json:"area_id,omitempty"`
+}
+
+// MediaBrowseNode represents a node returned by media_source/browse_media.
+type MediaBrowseNode struct {
+	Title            string            `json:"title"`
+	MediaClass       string            `json:"media_class,omitempty"`
+	MediaContentID   string            `json:"media_content_id,omitempty"`
+	MediaContentType string            `json:"media_content_type,omitempty"`
+	CanExpand        bool              `json:"can_expand,omitempty"`
+	CanPlay          bool              `json:"can_play,omitempty"`
+	Thumbnail        string            `json:"thumbnail,omitempty"`
+	Children         []MediaBrowseNode `json:"children,omitempty"`
+}
+
+// ResolvedMedia represents the response from media_source/resolve_media.
+type ResolvedMedia struct {
+	URL      string `json:"url"`
+	MimeType string `json:"mime_type"`
+}
+
+// WebRTCClientConfig represents STUN/TURN configuration from camera/webrtc/get_client_config.
+type WebRTCClientConfig struct {
+	Configuration struct {
+		ICEServers []struct {
+			URLs       any    `json:"urls"`
+			Username   string `json:"username,omitempty"`
+			Credential string `json:"credential,omitempty"`
+		} `json:"iceServers"`
+	} `json:"configuration"`
+}
+
 // WSEvent represents a Home Assistant WebSocket event payload.
 type WSEvent struct {
 	EventType string          `json:"event_type"`
@@ -372,13 +409,21 @@ func (w *WSClient) callOnConn(ctx context.Context, conn *websocket.Conn, payload
 }
 
 func (w *WSClient) callRPC(ctx context.Context, msgType string) (json.RawMessage, error) {
+	return w.callRPCWithPayload(ctx, map[string]any{"type": msgType})
+}
+
+func (w *WSClient) callRPCWithPayload(ctx context.Context, payload map[string]any) (json.RawMessage, error) {
 	w.mu.RLock()
 	conn := w.activeConn
 	connected := w.connected
 	w.mu.RUnlock()
 
 	if connected && conn != nil {
-		return w.callOnConn(ctx, conn, map[string]any{"type": msgType})
+		cp := make(map[string]any, len(payload)+1)
+		for k, v := range payload {
+			cp[k] = v
+		}
+		return w.callOnConn(ctx, conn, cp)
 	}
 
 	// Fallback one-shot connection if WS event loop has not connected yet.
@@ -388,10 +433,12 @@ func (w *WSClient) callRPC(ctx context.Context, msgType string) (json.RawMessage
 	}
 	defer func() { _ = oneShot.Close(websocket.StatusNormalClosure, "") }()
 
-	if err := wsjson.Write(ctx, oneShot, map[string]any{
-		"id":   1,
-		"type": msgType,
-	}); err != nil {
+	cp := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		cp[k] = v
+	}
+	cp["id"] = int64(1)
+	if err := wsjson.Write(ctx, oneShot, cp); err != nil {
 		return nil, err
 	}
 	var resp wsEnvelope
@@ -429,6 +476,68 @@ func (w *WSClient) ListEntityRegistry(ctx context.Context) ([]EntityRegistryEntr
 	var out []EntityRegistryEntry
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
+	}
+	return out, nil
+}
+
+// ListDeviceRegistry fetches device->area mappings via config/device_registry/list.
+func (w *WSClient) ListDeviceRegistry(ctx context.Context) ([]DeviceRegistryEntry, error) {
+	raw, err := w.callRPC(ctx, "config/device_registry/list")
+	if err != nil {
+		return nil, err
+	}
+	var out []DeviceRegistryEntry
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// BrowseMediaSource lists Home Assistant media source entries (e.g. media-source://nest).
+func (w *WSClient) BrowseMediaSource(ctx context.Context, mediaContentID string) (MediaBrowseNode, error) {
+	payload := map[string]any{"type": "media_source/browse_media"}
+	if strings.TrimSpace(mediaContentID) != "" {
+		payload["media_content_id"] = strings.TrimSpace(mediaContentID)
+	}
+	raw, err := w.callRPCWithPayload(ctx, payload)
+	if err != nil {
+		return MediaBrowseNode{}, err
+	}
+	var out MediaBrowseNode
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return MediaBrowseNode{}, err
+	}
+	return out, nil
+}
+
+// ResolveMediaSource resolves a media_content_id into a fetchable Home Assistant URL.
+func (w *WSClient) ResolveMediaSource(ctx context.Context, mediaContentID string) (ResolvedMedia, error) {
+	raw, err := w.callRPCWithPayload(ctx, map[string]any{
+		"type":             "media_source/resolve_media",
+		"media_content_id": strings.TrimSpace(mediaContentID),
+	})
+	if err != nil {
+		return ResolvedMedia{}, err
+	}
+	var out ResolvedMedia
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return ResolvedMedia{}, err
+	}
+	return out, nil
+}
+
+// GetWebRTCClientConfig fetches STUN/TURN configuration for a camera entity via camera/webrtc/get_client_config.
+func (w *WSClient) GetWebRTCClientConfig(ctx context.Context, entityID string) (WebRTCClientConfig, error) {
+	raw, err := w.callRPCWithPayload(ctx, map[string]any{
+		"type":      "camera/webrtc/get_client_config",
+		"entity_id": strings.TrimSpace(entityID),
+	})
+	if err != nil {
+		return WebRTCClientConfig{}, err
+	}
+	var out WebRTCClientConfig
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return WebRTCClientConfig{}, err
 	}
 	return out, nil
 }

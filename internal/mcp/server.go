@@ -23,6 +23,26 @@ type toolDefinition struct {
 	Annotations *toolAnnotations `json:"annotations,omitempty"`
 }
 
+type contentBlock struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+type toolCallResult struct {
+	Content           []contentBlock `json:"content"`
+	StructuredContent any            `json:"structuredContent,omitempty"`
+	IsError           bool           `json:"isError"`
+}
+
+func textResult(text string, isErr bool) toolCallResult {
+	return toolCallResult{
+		Content: []contentBlock{{Type: "text", Text: text}},
+		IsError: isErr,
+	}
+}
+
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
@@ -49,7 +69,7 @@ func (s *Server) HTTPHandler() http.Handler {
 		if r.Method == http.MethodGet {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"name":      "big-boi-home",
-				"version":   "0.2.2",
+				"version":   "0.2.3",
 				"transport": "streamable-http",
 			})
 			return
@@ -91,7 +111,7 @@ func (s *Server) HTTPHandler() http.Handler {
 					},
 					"serverInfo": map[string]any{
 						"name":    "big-boi-home",
-						"version": "0.2.2",
+						"version": "0.2.3",
 					},
 				},
 			})
@@ -122,7 +142,7 @@ func (s *Server) HTTPHandler() http.Handler {
 				})
 				return
 			}
-			resText, isErr, rpcErr := s.callTool(r.Context(), params.Name, params.Arguments)
+			callRes, rpcErr := s.callTool(r.Context(), params.Name, params.Arguments)
 			if rpcErr != nil {
 				writeJSON(w, http.StatusOK, rpcResponse{
 					JSONRPC: "2.0",
@@ -134,10 +154,7 @@ func (s *Server) HTTPHandler() http.Handler {
 			writeJSON(w, http.StatusOK, rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
-				Result: map[string]any{
-					"content": []map[string]any{{"type": "text", "text": resText}},
-					"isError": isErr,
-				},
+				Result:  callRes,
 			})
 		default:
 			writeJSON(w, http.StatusOK, rpcResponse{
